@@ -1,43 +1,663 @@
-<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <link rel="icon" href="%PUBLIC_URL%/favicon.ico" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#000000" />
-    <meta
-      name="description"
-      content="Web site created using create-react-app"
-    />
-    <link rel="apple-touch-icon" href="%PUBLIC_URL%/logo192.png" />
-    <!--
-      manifest.json provides metadata used when your web app is installed on a
-      user's mobile device or desktop. See https://developers.google.com/web/fundamentals/web-app-manifest/
-    -->
-    <link rel="manifest" href="%PUBLIC_URL%/manifest.json" />
-    <!--
-      Notice the use of %PUBLIC_URL% in the tags above.
-      It will be replaced with the URL of the `public` folder during the build.
-      Only files inside the `public` folder can be referenced from the HTML.
+import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, addDoc, doc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 
-      Unlike "/favicon.ico" or "favicon.ico", "%PUBLIC_URL%/favicon.ico" will
-      work correctly both with client-side routing and a non-root public URL.
-      Learn how to configure a non-root public URL by running `npm run build`.
-    -->
-    <title>React App</title>
-  </head>
-  <body>
-    <noscript>You need to enable JavaScript to run this app.</noscript>
-    <div id="root"></div>
-    <!--
-      This HTML file is a template.
-      If you open it directly in the browser, you will see an empty page.
+// Ensure Tailwind CSS is loaded for styling
+// This script tag will be automatically handled by the Canvas environment.
+// <script src="https://cdn.tailwindcss.com"></script>
 
-      You can add webfonts, meta tags, or analytics to this file.
-      The build step will place the bundled scripts into the <body> tag.
+function App() {
+    const [inventory, setInventory] = useState([]);
+    const [showModal, setShowModal] = useState(false);
+    const [editingItem, setEditingItem] = useState(null);
+    const [material, setMaterial] = useState('');
+    const [gauge, setGauge] = useState('');
+    const [dimensions, setDimensions] = useState('');
+    const [quantity, setQuantity] = useState('');
+    const [notes, setNotes] = useState('');
+    const [isOffcut, setIsOffcut] = useState(false);
+    const [shape, setShape] = useState('');
+    const [finish, setFinish] = useState('');
+    const [searchTerm, setSearchTerm] = useState('');
+    const [db, setDb] = useState(null);
+    const [auth, setAuth] = useState(null);
+    const [userId, setUserId] = useState(null);
+    const [appId, setAppId] = useState(null);
+    const [showConfirmModal, setShowConfirmModal] = useState(false);
+    const [itemToDelete, setItemToDelete] = useState(null);
+    const [successMessage, setSuccessMessage] = useState('');
 
-      To begin the development, run `npm start` or `yarn start`.
-      To create a production bundle, use `npm run build` or `yarn build`.
-    -->
-  </body>
-</html>
+    // State for filtering
+    const [selectedMaterialFilter, setSelectedMaterialFilter] = useState('');
+    const [selectedGaugeFilter, setSelectedGaugeFilter] = useState('');
+    const [availableMaterials, setAvailableMaterials] = useState([]);
+    const [availableGauges, setAvailableGauges] = useState([]);
+
+    // New state for pagination
+    const [currentPage, setCurrentPage] = useState(1);
+    const itemsPerPage = 10;
+    const scrollableDivRef = useRef(null);
+
+    // List of predefined materials
+    const materialOptions = [
+        'Stainless 316', 'Stainless 304', 'Aluminium 5005', 'Aluminium 5052',
+        'Aluminium 5083', 'Steel 250', 'Steel 350', 'Zincalume', 'Galvanised'
+    ];
+
+    // New list of predefined gauges
+    const gaugeOptions = [
+        '0.9', '1.2', '1.5', '2.0', '2.5', '3.0', '4.0', '5.0', '6.0', '8.0', '10.0', '12.0', '16.0', '20.0', '25.0'
+    ];
+
+    // New list of predefined dimensions
+    const dimensionOptions = [
+        '1800x900', '2400x1200', '2438x1219', '3000x1500'
+    ];
+    
+    // New list of predefined finishes
+    const finishOptions = [
+        'Milled', '#1 Raw', '2B', '#4 Stain', 'Enhanced Brush', 'Mirror', 'Rimex'
+    ];
+
+    // Initialize Firebase and Authentication
+    useEffect(() => {
+        try {
+            // Note: In a standalone app, you will replace these with your own Firebase config.
+            const firebaseConfig = {
+                apiKey: "YOUR_API_KEY",
+                authDomain: "YOUR_AUTH_DOMAIN",
+                projectId: "YOUR_PROJECT_ID",
+                storageBucket: "YOUR_STORAGE_BUCKET",
+                messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
+                appId: "YOUR_APP_ID"
+            };
+
+            if (!firebaseConfig.apiKey || firebaseConfig.apiKey === "YOUR_API_KEY") {
+                 console.error("Please replace the placeholder Firebase config with your own project's configuration.");
+                 return;
+            }
+
+            const app = initializeApp(firebaseConfig);
+            const firestoreDb = getFirestore(app);
+            const firebaseAuth = getAuth(app);
+
+            setDb(firestoreDb);
+            setAuth(firebaseAuth);
+            setAppId(firebaseConfig.appId);
+
+            // Sign in anonymously to enable Firestore access
+            signInAnonymously(firebaseAuth)
+                .then(() => console.log("Signed in anonymously."))
+                .catch((error) => console.error("Error signing in anonymously:", error));
+            
+            // Listen for auth state changes
+            const unsubscribeAuth = onAuthStateChanged(firebaseAuth, (user) => {
+                if (user) {
+                    setUserId(user.uid);
+                    console.log("User is authenticated:", user.uid);
+                } else {
+                    setUserId(null);
+                    console.log("User is not authenticated.");
+                }
+            });
+
+            return () => unsubscribeAuth();
+        } catch (error) {
+            console.error("Error initializing Firebase:", error);
+        }
+    }, []);
+
+    // Fetch inventory data
+    useEffect(() => {
+        // Ensure all necessary dependencies are ready before fetching data
+        if (!db || !userId || !appId) {
+            console.log("Waiting for Firebase, User ID, and App ID to be ready...");
+            return;
+        }
+        
+        console.log("User is authenticated, fetching data for user:", userId);
+        const inventoryCollectionRef = collection(db, `artifacts/${appId}/public/data/sheetMetalInventory`);
+
+        // Use onSnapshot for real-time updates
+        const unsubscribe = onSnapshot(inventoryCollectionRef, (snapshot) => {
+            const items = snapshot.docs.map(doc => ({
+                id: doc.id,
+                ...doc.data()
+            }));
+            setInventory(items);
+            console.log("Inventory updated from Firestore, items found:", items.length);
+        }, (error) => {
+            console.error("Error fetching inventory:", error.code, error.message);
+        });
+
+        return () => unsubscribe(); // Cleanup listener on unmount
+    }, [db, userId, appId]);
+
+    // Populate filter options dynamically from inventory and reset page on filter change
+    useEffect(() => {
+        const uniqueMaterials = [...new Set(inventory.map(item => item.material))].sort();
+        const uniqueGauges = [...new Set(inventory.map(item => item.gauge))].sort((a, b) => parseFloat(a) - parseFloat(b));
+        setAvailableMaterials(uniqueMaterials);
+        setAvailableGauges(uniqueGauges);
+        setCurrentPage(1); // Reset to first page when inventory changes or filters are applied
+    }, [inventory, selectedMaterialFilter, selectedGaugeFilter]);
+
+    // Filtered inventory based on search term and new filters
+    const filteredInventory = inventory.filter(item => {
+        const matchesSearch = (
+            item.material?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+            item.gauge?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+            item.dimensions?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+            (item.notes && item.notes.toLowerCase().includes(searchTerm.toLowerCase())) ||
+            (item.shape && item.shape.toLowerCase().includes(searchTerm.toLowerCase())) ||
+            (item.finish && item.finish.toLowerCase().includes(searchTerm.toLowerCase()))
+        );
+
+        const matchesMaterial = selectedMaterialFilter === '' || item.material === selectedMaterialFilter;
+        const matchesGauge = selectedGaugeFilter === '' || item.gauge === selectedGaugeFilter;
+
+        return matchesSearch && matchesMaterial && matchesGauge;
+    });
+
+    // Pagination logic
+    const indexOfLastItem = currentPage * itemsPerPage;
+    const indexOfFirstItem = indexOfLastItem - itemsPerPage;
+    const currentItems = filteredInventory.slice(indexOfFirstItem, indexOfLastItem);
+    const totalPages = Math.ceil(filteredInventory.length / itemsPerPage);
+
+    const paginate = (pageNumber) => {
+        if (pageNumber > 0 && pageNumber <= totalPages) {
+            setCurrentPage(pageNumber);
+            if (scrollableDivRef.current) {
+                scrollableDivRef.current.scrollIntoView({ behavior: 'smooth' });
+            }
+        }
+    };
+
+    const openModal = (item = null) => {
+        setEditingItem(item);
+        if (item) {
+            setMaterial(item.material || '');
+            setGauge(item.gauge || '');
+            setDimensions(item.dimensions || '');
+            setQuantity(item.quantity || '');
+            setNotes(item.notes || '');
+            setIsOffcut(item.isOffcut || false);
+            setShape(item.shape || '');
+            setFinish(item.finish || '');
+        } else {
+            // Reset form for new item
+            setMaterial('');
+            setGauge('');
+            setDimensions('');
+            setQuantity('');
+            setNotes('');
+            setIsOffcut(false);
+            setShape('');
+            setFinish('');
+        }
+        setShowModal(true);
+        setSuccessMessage('');
+    };
+
+    const closeModal = () => {
+        setShowModal(false);
+        setEditingItem(null);
+    };
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+        if (!db || !userId || !appId) {
+            console.error("Firestore, User ID, or App ID not ready.");
+            setSuccessMessage(`Error: App not ready. Please try again.`);
+            setTimeout(() => setSuccessMessage(''), 5000);
+            return;
+        }
+
+        const itemData = {
+            material,
+            gauge: gauge.replace(/\s*mm/g, ''),
+            dimensions,
+            quantity: Number(quantity),
+            notes,
+            isOffcut,
+            shape: isOffcut ? shape : '',
+            finish,
+            userId,
+            timestamp: new Date()
+        };
+
+        try {
+            const inventoryCollectionRef = collection(db, `artifacts/${appId}/public/data/sheetMetalInventory`);
+
+            if (editingItem) {
+                const docRef = doc(db, `artifacts/${appId}/public/data/sheetMetalInventory`, editingItem.id);
+                await updateDoc(docRef, itemData);
+                setSuccessMessage('Stock item updated successfully!');
+            } else {
+                const docRef = await addDoc(inventoryCollectionRef, itemData);
+                setSuccessMessage('New stock item added successfully!');
+            }
+            closeModal();
+            setTimeout(() => setSuccessMessage(''), 3000);
+        } catch (e) {
+            console.error("Error adding/updating document: ", e);
+            setSuccessMessage(`Error: ${e.message}`);
+            setTimeout(() => setSuccessMessage(''), 5000);
+        }
+    };
+
+    const confirmDelete = (item) => {
+        setItemToDelete(item);
+        setShowConfirmModal(true);
+    };
+
+    const handleDelete = async () => {
+        if (!db || !itemToDelete || !appId) return;
+
+        try {
+            const docRef = doc(db, `artifacts/${appId}/public/data/sheetMetalInventory`, itemToDelete.id);
+            await deleteDoc(docRef);
+            setSuccessMessage('Stock item deleted successfully!');
+            setShowConfirmModal(false);
+            setItemToDelete(null);
+            setTimeout(() => setSuccessMessage(''), 3000);
+        } catch (e) {
+            console.error("Error removing document: ", e);
+            setSuccessMessage(`Error: ${e.message}`);
+            setTimeout(() => setSuccessMessage(''), 5000);
+        }
+    };
+
+    const clearFilters = () => {
+        setSearchTerm('');
+        setSelectedMaterialFilter('');
+        setSelectedGaugeFilter('');
+        setCurrentPage(1);
+    };
+
+
+    return (
+        <div className="min-h-screen bg-gray-100 p-4 sm:p-6 font-sans flex flex-col items-center">
+            <div className="w-full max-w-4xl bg-white shadow-lg rounded-xl p-6 sm:p-8">
+                <h1 className="text-3xl sm:text-4xl font-extrabold text-center text-gray-800 mb-6 sm:mb-8" ref={scrollableDivRef}>
+                    Sheet Metal Stock Inventory
+                </h1>
+
+                {/* Display the App ID to help with Firestore rules debugging */}
+                {appId && (
+                    <div className="text-center text-sm text-gray-600 mb-4">
+                        Your App ID: <span className="font-mono bg-gray-200 px-2 py-1 rounded-md text-xs break-all">{appId}</span>
+                    </div>
+                )}
+                {userId && (
+                    <div className="text-center text-sm text-gray-600 mb-4">
+                        Your User ID: <span className="font-mono bg-gray-200 px-2 py-1 rounded-md text-xs break-all">{userId}</span>
+                    </div>
+                )}
+
+                {/* Success/Error Message Display */}
+                {successMessage && (
+                    <div className={`p-3 mb-4 rounded-lg text-center ${successMessage.startsWith('Error') ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>
+                        {successMessage}
+                    </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row justify-between items-center mb-6 gap-4">
+                    <input
+                        type="text"
+                        placeholder="Search inventory..."
+                        className="flex-grow p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition duration-200 shadow-sm w-full sm:w-auto"
+                        value={searchTerm}
+                        onChange={(e) => setSearchTerm(e.target.value)}
+                    />
+                    <div className="flex flex-col sm:flex-row gap-4 w-full sm:w-auto">
+                        <button
+                            onClick={() => openModal()}
+                            className="bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 px-6 rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105 w-full sm:w-auto"
+                        >
+                            Add New Stock
+                        </button>
+                    </div>
+                </div>
+
+                {/* Filter and Clear Filter controls */}
+                <div className="flex flex-col sm:flex-row justify-between items-center mb-6 gap-4">
+                    <div className="flex flex-col sm:flex-row gap-4 w-full sm:w-auto">
+                        <select
+                            value={selectedMaterialFilter}
+                            onChange={(e) => setSelectedMaterialFilter(e.target.value)}
+                            className="p-3 border border-gray-300 rounded-lg shadow-sm w-full sm:w-auto"
+                        >
+                            <option value="">Filter by Material</option>
+                            {availableMaterials.map((mat) => (
+                                <option key={mat} value={mat}>{mat}</option>
+                            ))}
+                        </select>
+                        <select
+                            value={selectedGaugeFilter}
+                            onChange={(e) => setSelectedGaugeFilter(e.target.value)}
+                            className="p-3 border border-gray-300 rounded-lg shadow-sm w-full sm:w-auto"
+                        >
+                            <option value="">Filter by Gauge</option>
+                            {availableGauges.map((g) => (
+                                <option key={g} value={g}>{g} mm</option>
+                            ))}
+                        </select>
+                    </div>
+                    <button
+                        onClick={clearFilters}
+                        className="bg-gray-400 hover:bg-gray-500 text-white font-semibold py-3 px-6 rounded-lg shadow-md transition duration-200 ease-in-out w-full sm:w-auto"
+                    >
+                        Clear Filters
+                    </button>
+                </div>
+
+                {filteredInventory.length === 0 ? (
+                    <p className="text-center text-gray-500 text-lg py-10">
+                        {userId ? "No stock items found. Add some!" : "Loading inventory..."}
+                    </p>
+                ) : (
+                    <>
+                        {/* Desktop View Table */}
+                        <div className="hidden sm:block overflow-x-auto rounded-lg shadow-md border border-gray-200">
+                            <table className="min-w-full divide-y divide-gray-200">
+                                <thead className="bg-gray-50">
+                                    <tr>
+                                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Material</th>
+                                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Gauge</th>
+                                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Finish</th>
+                                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Dimensions / Shape</th>
+                                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Qty</th>
+                                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Notes</th>
+                                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="bg-white divide-y divide-gray-200">
+                                    {currentItems.map((item) => (
+                                        <tr key={item.id} className="hover:bg-gray-50">
+                                            <td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-gray-900">{item.material}</td>
+                                            <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{item.gauge}</td>
+                                            <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{item.finish}</td>
+                                            <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">
+                                                {item.isOffcut ? `${item.shape} Offcut` : item.dimensions}
+                                            </td>
+                                            <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{item.quantity}</td>
+                                            <td className="px-4 py-3 text-sm text-gray-700 max-w-xs truncate">{item.notes}</td>
+                                            <td className="px-4 py-3 whitespace-nowrap text-sm font-medium">
+                                                <button
+                                                    onClick={() => openModal(item)}
+                                                    className="text-indigo-600 hover:text-indigo-900 mr-3 transition duration-150 ease-in-out"
+                                                    title="Edit"
+                                                >
+                                                    Edit
+                                                </button>
+                                                <button
+                                                    onClick={() => confirmDelete(item)}
+                                                    className="text-red-600 hover:text-red-900 transition duration-150 ease-in-out"
+                                                    title="Delete"
+                                                >
+                                                    Delete
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        {/* Mobile View List */}
+                        <div className="sm:hidden space-y-4">
+                            {currentItems.map((item) => (
+                                <div key={item.id} className="bg-white rounded-lg shadow-md p-4 border border-gray-200">
+                                    <div className="grid grid-cols-2 gap-2 text-sm">
+                                        <div className="font-bold text-gray-600">Material:</div>
+                                        <div className="text-gray-800">{item.material}</div>
+
+                                        <div className="font-bold text-gray-600">Gauge:</div>
+                                        <div className="text-gray-800">{item.gauge}</div>
+
+                                        <div className="font-bold text-gray-600">Finish:</div>
+                                        <div className="text-gray-800">{item.finish}</div>
+
+                                        <div className="font-bold text-gray-600">Dimensions:</div>
+                                        <div className="text-gray-800">{item.isOffcut ? `${item.shape} Offcut` : item.dimensions}</div>
+
+                                        <div className="font-bold text-gray-600">Quantity:</div>
+                                        <div className="text-gray-800">{item.quantity}</div>
+
+                                        <div className="font-bold text-gray-600">Notes:</div>
+                                        <div className="text-gray-800 col-span-2 break-words">{item.notes}</div>
+                                    </div>
+                                    <div className="flex justify-end mt-4 space-x-2">
+                                        <button
+                                            onClick={() => openModal(item)}
+                                            className="text-indigo-600 hover:text-indigo-900 font-medium transition duration-150 ease-in-out px-3 py-1 rounded-md bg-indigo-100"
+                                            title="Edit"
+                                        >
+                                            Edit
+                                        </button>
+                                        <button
+                                            onClick={() => confirmDelete(item)}
+                                            className="text-red-600 hover:text-red-900 font-medium transition duration-150 ease-in-out px-3 py-1 rounded-md bg-red-100"
+                                            title="Delete"
+                                        >
+                                            Delete
+                                        </button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                        
+                        {/* Pagination Controls */}
+                        <div className="flex justify-between items-center mt-6">
+                            <span className="text-sm text-gray-700">
+                                Page <span className="font-semibold">{currentPage}</span> of <span className="font-semibold">{totalPages}</span>
+                            </span>
+                            <div className="flex space-x-2">
+                                <button
+                                    onClick={() => paginate(currentPage - 1)}
+                                    disabled={currentPage === 1}
+                                    className={`py-2 px-4 rounded-lg shadow-sm font-semibold transition duration-200 ${
+                                        currentPage === 1 ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 text-white'
+                                    }`}
+                                >
+                                    Previous
+                                </button>
+                                <button
+                                    onClick={() => paginate(currentPage + 1)}
+                                    disabled={currentPage === totalPages || totalPages === 0}
+                                    className={`py-2 px-4 rounded-lg shadow-sm font-semibold transition duration-200 ${
+                                        currentPage === totalPages || totalPages === 0 ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 text-white'
+                                    }`}
+                                >
+                                    Next
+                                </button>
+                            </div>
+                        </div>
+                    </>
+                )}
+            </div>
+
+            {/* Add/Edit Modal */}
+            {showModal && (
+                <div className="fixed inset-0 bg-gray-600 bg-opacity-75 flex items-center justify-center p-4 z-50">
+                    <div className="bg-white rounded-xl shadow-2xl p-6 sm:p-8 w-full max-w-md h-[90vh] flex flex-col transform transition-all duration-300 scale-100 opacity-100">
+                        <div className="flex justify-between items-center mb-4">
+                            <h2 className="text-2xl font-bold text-gray-800 text-center flex-grow">
+                                {editingItem ? 'Edit Stock Item' : 'Add New Stock Item'}
+                            </h2>
+                            <button
+                                onClick={closeModal}
+                                className="text-gray-400 hover:text-gray-600 transition duration-200"
+                                aria-label="Close modal"
+                            >
+                                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                                </svg>
+                            </button>
+                        </div>
+                        <div className="flex-grow overflow-y-auto pr-2 -mr-2"> {/* Custom scrollbar fix */}
+                            <form className="space-y-4" id="inventory-form" onSubmit={handleSubmit}>
+                                <div>
+                                    <label htmlFor="material" className="block text-sm font-medium text-gray-700 mb-1">Material</label>
+                                    <select
+                                        id="material"
+                                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 shadow-sm"
+                                        value={material}
+                                        onChange={(e) => setMaterial(e.target.value)}
+                                        required
+                                    >
+                                        <option value="" disabled>Select a material</option>
+                                        {materialOptions.map((option) => (
+                                            <option key={option} value={option}>{option}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label htmlFor="gauge" className="block text-sm font-medium text-gray-700 mb-1">Gauge (mm)</label>
+                                    <select
+                                        id="gauge"
+                                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 shadow-sm"
+                                        value={gauge}
+                                        onChange={(e) => setGauge(e.target.value)}
+                                        required
+                                    >
+                                        <option value="" disabled>Select a gauge</option>
+                                        {gaugeOptions.map((option) => (
+                                            <option key={option} value={option}>{option}mm</option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                {/* New Finish Dropdown */}
+                                <div>
+                                    <label htmlFor="finish" className="block text-sm font-medium text-gray-700 mb-1">Finish</label>
+                                    <select
+                                        id="finish"
+                                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 shadow-sm"
+                                        value={finish}
+                                        onChange={(e) => setFinish(e.target.value)}
+                                        required
+                                    >
+                                        <option value="" disabled>Select a finish</option>
+                                        {finishOptions.map((option) => (
+                                            <option key={option} value={option}>{option}</option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="checkbox"
+                                        id="isOffcut"
+                                        className="h-5 w-5 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                                        checked={isOffcut}
+                                        onChange={(e) => setIsOffcut(e.target.checked)}
+                                    />
+                                    <label htmlFor="isOffcut" className="text-sm font-medium text-gray-700">This is an Offcut</label>
+                                </div>
+
+                                {!isOffcut ? (
+                                    <div>
+                                        <label htmlFor="dimensions" className="block text-sm font-medium text-gray-700 mb-1">Standard Dimensions</label>
+                                        <select
+                                            id="dimensions"
+                                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 shadow-sm"
+                                            value={dimensions}
+                                            onChange={(e) => setDimensions(e.target.value)}
+                                            required={!isOffcut}
+                                        >
+                                            <option value="" disabled>Select a size</option>
+                                            {dimensionOptions.map((option) => (
+                                                <option key={option} value={option}>{option}mm</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                ) : (
+                                    <div>
+                                        <label htmlFor="shape" className="block text-sm font-medium text-gray-700 mb-1">Offcut Shape (e.g., Rectangle, Irregular)</label>
+                                        <input
+                                            type="text"
+                                            id="shape"
+                                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 shadow-sm"
+                                            value={shape}
+                                            onChange={(e) => setShape(e.target.value)}
+                                            required={isOffcut}
+                                        />
+                                    </div>
+                                )}
+
+                                <div>
+                                    <label htmlFor="quantity" className="block text-sm font-medium text-gray-700 mb-1">Quantity</label>
+                                    <input
+                                        type="number"
+                                        id="quantity"
+                                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 shadow-sm"
+                                        value={quantity}
+                                        onChange={(e) => setQuantity(e.target.value)}
+                                        min="1"
+                                        required
+                                    />
+                                </div>
+                                <div>
+                                    <label htmlFor="notes" className="block text-sm font-medium text-gray-700 mb-1">Notes (Optional)</label>
+                                    <textarea
+                                        id="notes"
+                                        rows="3"
+                                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 shadow-sm"
+                                        value={notes}
+                                        onChange={(e) => setNotes(e.target.value)}
+                                    ></textarea>
+                                </div>
+                            </form>
+                        </div>
+                        <div className="flex-shrink-0 flex justify-end gap-3 mt-6">
+                            <button
+                                type="button"
+                                onClick={closeModal}
+                                className="bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-2 px-5 rounded-lg shadow-sm transition duration-200 ease-in-out"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                form="inventory-form"
+                                className="bg-green-600 hover:bg-green-700 text-white font-semibold py-2 px-5 rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105"
+                            >
+                                {editingItem ? 'Update Stock' : 'Add Stock'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Confirmation Modal for Delete */}
+            {showConfirmModal && (
+                <div className="fixed inset-0 bg-gray-600 bg-opacity-75 flex items-center justify-center p-4 z-50">
+                    <div className="bg-white rounded-xl shadow-2xl p-6 sm:p-8 w-full max-w-sm transform transition-all duration-300 scale-100 opacity-100 text-center">
+                        <h2 className="text-xl font-bold text-gray-800 mb-4">Confirm Deletion</h2>
+                        <p className="text-gray-700 mb-6">Are you sure you want to delete this item?</p>
+                        <div className="flex justify-center gap-4">
+                            <button
+                                onClick={() => setShowConfirmModal(false)}
+                                className="bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-2 px-5 rounded-lg shadow-sm transition duration-200 ease-in-out"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                onClick={handleDelete}
+                                className="bg-red-600 hover:bg-red-700 text-white font-semibold py-2 px-5 rounded-lg shadow-md transition duration-200 ease-in-out"
+                            >
+                                Delete
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
+
+export default App;
