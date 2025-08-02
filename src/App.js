@@ -19,14 +19,10 @@ const App = () => {
      * @param {number} pageNumber The page number to navigate to.
      */
     const handlePageChange = (pageNumber) => {
-        // The original error was a "Parse Error" due to a syntax issue here.
-        // The corrected code includes the pageNumber variable before the comparison operator.
         if (pageNumber <= totalPages) {
             setCurrentPage(pageNumber);
 
-            // This nested if statement checks if the ref exists before attempting to use it.
             if (scrollableDivRef.current) {
-                // The original code was missing a closing parenthesis here.
                 scrollableDivRef.current.scrollIntoView({ behavior: 'smooth' });
             }
         }
